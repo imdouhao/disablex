@@ -1,0 +1,4 @@
+/* Added by content.js to the wrapper of the Home timeline's "For You" tab. */
+.dx-hide-for-you {
+  display: none !important;
+}
