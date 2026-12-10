@@ -1,6 +1,6 @@
 {
   "name": "disablex",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Hides X's algorithmic \"For You\" tab and keeps the Home timeline on Following.",
   "scripts": {
