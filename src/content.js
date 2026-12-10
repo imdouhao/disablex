@@ -8,49 +8,67 @@
   let frameQueued = false
   let retryTimer = null
   let lastSwitchAttempt = 0
-  let hiddenWrapper = null
+  let hiddenTarget = null
 
   function isHomePage() {
     const path = location.pathname.replace(/\/+$/, '') || '/'
     return HOME_PATHS.has(path)
   }
 
-  /*
-   * X renders the Home timeline tabs as the only tablist inside a nav:
-   *   div[role="tablist"] > div > [role="tab"]   (For You)
-   *                        > div > [role="tab"]   (Following)
+  /**
+   * Locate the Home timeline's For You and Following tabs.
    *
-   * The first tab is always For You and the second is always Following,
-   * regardless of the UI language. Never match on tab text.
+   * New UI (xweb, rolled out Dec 2026): buttons marked with data-pinned-timeline.
+   * Old UI (rweb): the only tablist inside a nav; the first tab is For You and
+   * the second is Following, regardless of the UI language.
    */
   function findTimelineTabs() {
+    const forYou = document.querySelector('[role="tab"][data-pinned-timeline="for-you"]')
+    const following = document.querySelector('[role="tab"][data-pinned-timeline="following"]')
+    if (forYou && following) {
+      return { forYou, following, legacy: false }
+    }
+
+    // New UI fallback if the data attributes change: on /home the page header's
+    // tablist holds For You and Following as its first two tabs.
+    const homeTabs = document.querySelector('header[data-page-header] [role="tablist"]')
+    if (homeTabs) {
+      const tabs = homeTabs.querySelectorAll('[role="tab"]')
+      if (tabs.length >= 2) {
+        return { forYou: tabs[0], following: tabs[1], legacy: false }
+      }
+    }
+
     for (const tablist of document.querySelectorAll('nav div[role="tablist"]')) {
       const tabs = tablist.querySelectorAll('[role="tab"]')
       if (tabs.length >= 2) {
-        return { forYou: tabs[0], following: tabs[1] }
+        return { forYou: tabs[0], following: tabs[1], legacy: true }
       }
     }
+
     return null
   }
 
-  function tabWrapper(tab) {
-    return tab.closest('[role="presentation"]') || tab.parentElement || tab
+  function hideTarget(tab, legacy) {
+    // Old UI wraps each tab in a presentation div; hide the wrapper so its
+    // underline and spacing go away too. New UI tabs are the visual unit.
+    return legacy ? tab.closest('[role="presentation"]') || tab.parentElement || tab : tab
   }
 
-  function hideForYou(tab) {
-    const wrapper = tabWrapper(tab)
-    if (wrapper === hiddenWrapper) return
+  function hideForYou(tab, legacy) {
+    const target = hideTarget(tab, legacy)
+    if (target === hiddenTarget) return
     restore()
-    wrapper.classList.add(HIDDEN_CLASS)
-    wrapper.setAttribute('aria-hidden', 'true')
-    hiddenWrapper = wrapper
+    target.classList.add(HIDDEN_CLASS)
+    target.setAttribute('aria-hidden', 'true')
+    hiddenTarget = target
   }
 
   function restore() {
-    if (hiddenWrapper == null) return
-    hiddenWrapper.classList.remove(HIDDEN_CLASS)
-    hiddenWrapper.removeAttribute('aria-hidden')
-    hiddenWrapper = null
+    if (hiddenTarget == null) return
+    hiddenTarget.classList.remove(HIDDEN_CLASS)
+    hiddenTarget.removeAttribute('aria-hidden')
+    hiddenTarget = null
   }
 
   function enforce() {
@@ -69,7 +87,7 @@
       return
     }
 
-    hideForYou(tabs.forYou)
+    hideForYou(tabs.forYou, tabs.legacy)
 
     if (tabs.forYou.getAttribute('aria-selected') !== 'true') return
 
@@ -101,7 +119,7 @@
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['aria-selected'],
+    attributeFilter: ['aria-selected', 'data-active'],
   })
 
   window.addEventListener('popstate', schedule)
