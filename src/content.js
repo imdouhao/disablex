@@ -2,13 +2,29 @@
   'use strict'
 
   const HOME_PATHS = new Set(['/', '/home'])
-  const HIDDEN_CLASS = 'dx-hide-for-you'
+  const HIDE_ATTR = 'data-dx-hide'
   const SWITCH_DEBOUNCE_MS = 250
+  const MAX_SWITCH_ATTEMPTS = 5
+
+  const DEBUG = (() => {
+    try {
+      return localStorage.getItem('dxDebug') === '1'
+    } catch {
+      return false
+    }
+  })()
 
   let frameQueued = false
   let retryTimer = null
   let lastSwitchAttempt = 0
+  let switchAttempts = 0
+  let lastForYouTab = null
   let hiddenTarget = null
+  let lastMissingLog = 0
+
+  function debug(...args) {
+    if (DEBUG) console.debug('[Disable X]', ...args)
+  }
 
   function isHomePage() {
     const path = location.pathname.replace(/\/+$/, '') || '/'
@@ -16,59 +32,151 @@
   }
 
   /**
-   * Locate the Home timeline's For You and Following tabs.
+   * Selection is tracked through accessibility attributes first. X's own
+   * internal attributes are only a tertiary fallback.
+   */
+  function isSelected(tab) {
+    if (tab.getAttribute('aria-selected') === 'true') return true
+    const active = tab.getAttribute('data-active')
+    if (active !== null && active !== 'false') return true
+    return tab.getAttribute('tabindex') === '0'
+  }
+
+  function tabsIn(tablist) {
+    if (tablist.closest('[role="dialog"], [role="menu"]')) return null
+    const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'))
+    return tabs.length >= 2 ? tabs : null
+  }
+
+  function candidate(tabs, tablist, strategy) {
+    return { forYou: tabs[0], following: tabs[1], tablist, strategy }
+  }
+
+  /**
+   * Find the Home timeline's tab bar using the most stable signals available.
    *
-   * New UI (xweb, rolled out Dec 2026): buttons marked with data-pinned-timeline.
-   * Old UI (rweb): the only tablist inside a nav; the first tab is For You and
-   * the second is Following, regardless of the UI language.
+   * 1. X's explicit timeline markers (fast path, never required).
+   * 2. The first tablist in <main> with at least two tabs.
+   * 3. Any other tablist on /home with at least two tabs.
+   *
+   * Only ARIA roles and DOM order are required: the first tab is For You and
+   * the second is Following in every X UI and language so far.
    */
   function findTimelineTabs() {
-    const forYou = document.querySelector('[role="tab"][data-pinned-timeline="for-you"]')
-    const following = document.querySelector('[role="tab"][data-pinned-timeline="following"]')
-    if (forYou && following) {
-      return { forYou, following, legacy: false }
-    }
-
-    // New UI fallback if the data attributes change: on /home the page header's
-    // tablist holds For You and Following as its first two tabs.
-    const homeTabs = document.querySelector('header[data-page-header] [role="tablist"]')
-    if (homeTabs) {
-      const tabs = homeTabs.querySelectorAll('[role="tab"]')
-      if (tabs.length >= 2) {
-        return { forYou: tabs[0], following: tabs[1], legacy: false }
+    const markedForYou = document.querySelector('[role="tab"][data-pinned-timeline="for-you"]')
+    const markedFollowing = document.querySelector('[role="tab"][data-pinned-timeline="following"]')
+    if (markedForYou && markedFollowing) {
+      const tablist = markedForYou.closest('[role="tablist"]')
+      if (tablist) {
+        return candidate([markedForYou, markedFollowing], tablist, 'markers')
       }
     }
 
-    for (const tablist of document.querySelectorAll('nav div[role="tablist"]')) {
-      const tabs = tablist.querySelectorAll('[role="tab"]')
-      if (tabs.length >= 2) {
-        return { forYou: tabs[0], following: tabs[1], legacy: true }
+    let firstMainCandidate = null
+    for (const tablist of document.querySelectorAll('main [role="tablist"]')) {
+      const tabs = tabsIn(tablist)
+      if (tabs == null) continue
+
+      const found = candidate(tabs, tablist, 'main')
+      if (tabs.some(isSelected)) return found
+      firstMainCandidate ??= found
+    }
+    if (firstMainCandidate) return firstMainCandidate
+
+    for (const tablist of document.querySelectorAll('[role="tablist"]')) {
+      const tabs = tabsIn(tablist)
+      if (tabs == null) continue
+      if (tabs.some(isSelected)) {
+        return candidate(tabs, tablist, 'fallback')
       }
     }
 
     return null
   }
 
-  function hideTarget(tab, legacy) {
-    // Old UI wraps each tab in a presentation div; hide the wrapper so its
-    // underline and spacing go away too. New UI tabs are the visual unit.
-    return legacy ? tab.closest('[role="presentation"]') || tab.parentElement || tab : tab
+  function hideNodeFor(tab, tablist) {
+    // Hide the tab's direct child of the tablist: a button in the new UI, or
+    // the presentation wrapper in the old UI. This keeps spacing/underline gone.
+    let node = tab
+    while (node.parentElement && node.parentElement !== tablist) {
+      node = node.parentElement
+    }
+    return node
   }
 
-  function hideForYou(tab, legacy) {
-    const target = hideTarget(tab, legacy)
+  function hideForYou(tabs) {
+    const target = hideNodeFor(tabs.forYou, tabs.tablist)
     if (target === hiddenTarget) return
     restore()
-    target.classList.add(HIDDEN_CLASS)
-    target.setAttribute('aria-hidden', 'true')
+    target.setAttribute(HIDE_ATTR, '')
     hiddenTarget = target
   }
 
   function restore() {
     if (hiddenTarget == null) return
-    hiddenTarget.classList.remove(HIDDEN_CLASS)
-    hiddenTarget.removeAttribute('aria-hidden')
+    if (hiddenTarget.isConnected) hiddenTarget.removeAttribute(HIDE_ATTR)
     hiddenTarget = null
+  }
+
+  function scheduleRetry(delay) {
+    if (retryTimer != null) return
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      schedule()
+    }, delay)
+  }
+
+  function maybeSwitch(tabs) {
+    const forYouSelected = isSelected(tabs.forYou)
+    const followingSelected = isSelected(tabs.following)
+
+    if (!forYouSelected || followingSelected) {
+      switchAttempts = 0
+      return
+    }
+
+    if (switchAttempts >= MAX_SWITCH_ATTEMPTS) return
+    if (tabs.following.getAttribute('aria-disabled') === 'true' || tabs.following.hasAttribute('disabled')) return
+
+    const now = Date.now()
+    const elapsed = now - lastSwitchAttempt
+    if (elapsed < SWITCH_DEBOUNCE_MS) {
+      scheduleRetry(SWITCH_DEBOUNCE_MS - elapsed)
+      return
+    }
+
+    lastSwitchAttempt = now
+    switchAttempts += 1
+    tabs.following.click()
+    debug('clicked Following', { strategy: tabs.strategy, attempt: switchAttempts })
+
+    if (switchAttempts < MAX_SWITCH_ATTEMPTS) {
+      scheduleRetry(SWITCH_DEBOUNCE_MS * 2)
+    }
+  }
+
+  function tabsSummary(tabs) {
+    return Array.from(tabs.tablist.querySelectorAll('[role="tab"]')).map((tab) => ({
+      text: (tab.textContent || '').trim().slice(0, 40),
+      selected: isSelected(tab),
+    }))
+  }
+
+  function logMissing() {
+    const now = Date.now()
+    if (now - lastMissingLog < 5000) return
+    lastMissingLog = now
+
+    const tablists = Array.from(document.querySelectorAll('[role="tablist"]')).map((tablist) => ({
+      inMain: Boolean(tablist.closest('main')),
+      inDialog: Boolean(tablist.closest('[role="dialog"], [role="menu"]')),
+      tabs: Array.from(tablist.querySelectorAll('[role="tab"]')).map((tab) =>
+        (tab.textContent || '').trim().slice(0, 30),
+      ),
+      html: tablist.outerHTML.slice(0, 300),
+    }))
+
+    debug('no timeline tabs found', { path: location.pathname, tablists })
   }
 
   function enforce() {
@@ -76,36 +184,28 @@
 
     if (!isHomePage()) {
       restore()
+      switchAttempts = 0
+      lastForYouTab = null
       return
     }
 
     const tabs = findTimelineTabs()
     if (tabs == null) {
-      // The tab bar is replaced when pinned Lists load, so drop our reference
-      // while it is missing and re-apply once it renders again.
       restore()
+      lastForYouTab = null
+      if (DEBUG) logMissing()
       return
     }
 
-    hideForYou(tabs.forYou, tabs.legacy)
-
-    if (tabs.forYou.getAttribute('aria-selected') !== 'true') return
-
-    const now = Date.now()
-    const elapsed = now - lastSwitchAttempt
-    if (elapsed < SWITCH_DEBOUNCE_MS) {
-      // Retry once the debounce window has passed instead of dropping the
-      // switch, since no further mutation may arrive to trigger us again.
-      if (retryTimer == null) {
-        retryTimer = setTimeout(() => {
-          retryTimer = null
-          schedule()
-        }, SWITCH_DEBOUNCE_MS - elapsed)
-      }
-      return
+    if (tabs.forYou !== lastForYouTab) {
+      lastForYouTab = tabs.forYou
+      switchAttempts = 0
+      lastSwitchAttempt = 0
+      debug('matched tabs', { strategy: tabs.strategy, tabs: tabsSummary(tabs) })
     }
-    lastSwitchAttempt = now
-    tabs.following.click()
+
+    hideForYou(tabs)
+    maybeSwitch(tabs)
   }
 
   function schedule() {
@@ -119,7 +219,7 @@
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['aria-selected', 'data-active'],
+    attributeFilter: ['aria-selected', 'data-active', 'tabindex'],
   })
 
   window.addEventListener('popstate', schedule)

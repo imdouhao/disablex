@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Disable X For You",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Hides X's algorithmic \"For You\" tab and keeps the Home timeline on Following.",
   "icons": {
     "16": "icons/icon16.png",

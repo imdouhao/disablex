@@ -1,9 +1,13 @@
 {
   "name": "disablex",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "Hides X's algorithmic \"For You\" tab and keeps the Home timeline on Following.",
   "scripts": {
-    "build": "node build.js"
+    "build": "node build.js",
+    "test": "node --test test/"
+  },
+  "devDependencies": {
+    "jsdom": "^31.2.0"
   }
 }

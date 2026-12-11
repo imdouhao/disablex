@@ -9,6 +9,8 @@ A browser extension for Chrome/Chromium and Firefox that hides the algorithmic
 - Hides the **For You** tab from the Home timeline
 - Automatically switches to **Following** whenever X selects For You
 - Works with any interface language
+- Detects the timeline tabs through accessibility roles and tab order rather
+  than X's internal markup, so most X redesigns do not require an update
 - No configuration required
 - No background processes, no network requests, no account access
 
@@ -21,6 +23,8 @@ in your browser and only changes what the page displays. See
 ## Development
 
 ```sh
+npm install
+npm test
 npm run build
 ```
 

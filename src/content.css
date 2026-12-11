@@ -1,4 +1,4 @@
-/* Added by content.js to the wrapper of the Home timeline's "For You" tab. */
-.dx-hide-for-you {
+/* Added by content.js to the tab element that should be hidden. */
+[data-dx-hide] {
   display: none !important;
 }
